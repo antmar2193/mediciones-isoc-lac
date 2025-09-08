@@ -22,7 +22,12 @@ const ALGO_MAP = {
 function sendJSON(res, status, data) {
   res.writeHead(status, {
     'Content-Type': 'application/json',
-    'Access-Control-Allow-Origin': '*'
+    // In production, restrict this to your frontend's origin instead of '*'
+    'Access-Control-Allow-Origin': '*',
+    // Add security headers to mitigate common attacks (OWASP API8:2023 - Security Misconfiguration)
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Content-Security-Policy': "default-src 'self'",
   });
   res.end(JSON.stringify(data));
 }
@@ -108,6 +113,11 @@ async function handleSmtpUtf8(domain, res) {
   }
 }
 
+function safeAlgoLookup(algo) {
+  // Only allow numeric keys that exist in ALGO_MAP
+  return Object.prototype.hasOwnProperty.call(ALGO_MAP, algo) ? ALGO_MAP[algo] : String(algo);
+}
+
 async function dnssecGoogle(domain) {
   const result = { parent: false, child: false, algorithms: [] };
   try {
@@ -117,10 +127,12 @@ async function dnssecGoogle(domain) {
       ds.Answer.forEach(a => {
         const parts = a.data.split(' ');
         const algo = Number(parts[1]);
-        result.algorithms.push(ALGO_MAP[algo] || String(algo));
+        result.algorithms.push(safeAlgoLookup(algo));
       });
     }
-  } catch (e) {}
+  } catch (e) {
+    console.error(`Error fetching DS for ${domain}:`, e);
+  }
   try {
     const dnskey = await fetchJSON(`https://dns.google/resolve?name=${domain}&type=DNSKEY`);
     if (Array.isArray(dnskey.Answer) && dnskey.Answer.length > 0) {
@@ -128,10 +140,12 @@ async function dnssecGoogle(domain) {
       dnskey.Answer.forEach(a => {
         const parts = a.data.split(' ');
         const algo = Number(parts[2]);
-        result.algorithms.push(ALGO_MAP[algo] || String(algo));
+        result.algorithms.push(safeAlgoLookup(algo));
       });
     }
-  } catch (e) {}
+  } catch (e) {
+    console.error(`Error fetching DNSKEY for ${domain}:`, e);
+  }
   return result;
 }
 
@@ -245,7 +259,10 @@ async function handleWhois(domain, res) {
         /Registrant Country:\s*<\/div>\s*<div class="df-value">([^<]*)/i
       );
       if (countryMatch) country = countryMatch[1].trim();
-    } catch (e) {}
+    } catch (e) {
+      // Log scraping errors but continue, as RDAP is a fallback.
+      console.error(`Error scraping whois.com for ${domain}:`, e);
+    }
 
     if (!name && !country) {
       const data = await fetchJSON(`https://rdap.org/domain/${domain}`);
@@ -264,22 +281,35 @@ async function handleWhois(domain, res) {
 
     sendJSON(res, 200, { domain, name, country });
   } catch (e) {
+    console.error(`Error fetching WHOIS for ${domain}:`, e);
     sendJSON(res, 200, { domain, error: 'Servicio no disponible' });
   }
 }
 
+const DOMAIN_REGEX = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/i;
+
 const server = http.createServer(async (req, res) => {
   const parsed = new URL(req.url, 'http://localhost');
   const segments = parsed.pathname.split('/').filter(Boolean);
-  if (segments[0] === 'mx' && segments[1]) return handleMx(segments[1], res);
-  if (segments[0] === 'smtputf8' && segments[1]) return handleSmtpUtf8(segments[1], res);
-  if (segments[0] === 'dnssec' && segments[1]) return handleDnssec(segments[1], res);
-  if (segments[0] === 'dkim' && segments[1]) return handleDkim(segments[1], parsed.searchParams.get('selector') || 'default', res);
-  if (segments[0] === 'rpki' && segments[1]) return handleRpki(segments[1], res);
-  if (segments[0] === 'whois' && segments[1]) return handleWhois(segments[1], res);
+  const route = segments[0];
+  const domain = segments[1];
+
+  // Input validation: Ensure the provided value is a valid domain format.
+  if (!domain || !DOMAIN_REGEX.test(domain)) {
+    return sendJSON(res, 400, { error: 'Invalid or missing domain' });
+  }
+
+  if (route === 'mx') return handleMx(domain, res);
+  if (route === 'smtputf8') return handleSmtpUtf8(domain, res);
+  if (route === 'dnssec') return handleDnssec(domain, res);
+  if (route === 'dkim') return handleDkim(domain, parsed.searchParams.get('selector') || 'default', res);
+  if (route === 'rpki') return handleRpki(domain, res);
+  if (route === 'whois') return handleWhois(domain, res);
+
   sendJSON(res, 404, { error: 'Not found' });
 });
 
+// For production, it's recommended to run this behind a reverse proxy (like Nginx or Caddy)
+// that handles HTTPS termination and to use https.createServer with valid certificates.
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => console.log(`Server running on port ${PORT}`));
-

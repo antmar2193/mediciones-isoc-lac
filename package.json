@@ -5,10 +5,18 @@
   "main": "index.js",
   "scripts": {
     "start": "node server.js",
-    "test": "echo \"No tests\""
+    "test": "eslint ."
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
-  "type": "commonjs"
+  "type": "commonjs",
+  "devDependencies": {
+    "eslint-plugin-security-node": "^1.1.4",
+    "eslint": "^8.57.0",
+    "eslint-plugin-security": "^3.0.0"
+  }
 }
+
+
+
